@@ -1,0 +1,54 @@
+name: NEMO T0 native build probe
+on:
+  push:
+    branches: ['research/bootstrap']
+    paths: ['.github/workflows/nemo-t0.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lock-exchange:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran openmpi-bin libopenmpi-dev libnetcdf-dev libnetcdff-dev libhdf5-dev make perl
+          git rev-parse HEAD
+          gfortran --version
+          mpif90 --version
+          mpirun --version
+          nf-config --all
+      - name: Prepare isolated build architecture
+        run: |
+          cat > arch/arch-research_gc.fcm <<'EOF'
+          %NCDF_INC            -I/usr/include
+          %NCDF_LIB            -lnetcdff -lnetcdf
+          %XIOS_INC
+          %XIOS_LIB
+          %CPP                 cpp -Dkey_nosignedzero
+          %FC                  mpif90 -c -cpp
+          %FCFLAGS             -fdefault-real-8 -O1 -fcray-pointer -ffree-line-length-none -fallow-argument-mismatch
+          %FFLAGS              %FCFLAGS
+          %LD                  mpif90
+          %LDFLAGS
+          %FPPFLAGS            -P -traditional
+          %AR                  ar
+          %ARFLAGS             rs
+          %MK                  make
+          %USER_INC            %NCDF_INC
+          %USER_LIB            %NCDF_LIB
+          %CC                  cc
+          %CFLAGS              -O0
+          EOF
+      - name: T0 build official LOCK_EXCHANGE (without XIOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./makenemo -n RESEARCH_LOCK -a LOCK_EXCHANGE -m research_gc -j 4 --del_key 'key_xios' -y 2>&1 | tee build.log
+          test -x tests/RESEARCH_LOCK/EXP00/nemo
+          echo 'T0 BUILD PASS; scientific and native simulation validation NOT EXECUTED.'
