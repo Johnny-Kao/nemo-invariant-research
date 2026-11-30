@@ -1,0 +1,74 @@
+name: NEMO T1 baseline smoke
+on:
+  push:
+    branches: ['research/bootstrap']
+    paths: ['.github/workflows/nemo-t1-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lock-exchange:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran openmpi-bin libopenmpi-dev libnetcdf-dev libnetcdff-dev libhdf5-dev make perl
+          git rev-parse HEAD
+          gfortran --version
+          mpif90 --version
+          mpirun --version
+          nf-config --all
+      - name: Prepare isolated build architecture
+        run: |
+          cat > arch/arch-research_gc.fcm <<'EOF'
+          %NCDF_INC            -I/usr/include
+          %NCDF_LIB            -lnetcdff -lnetcdf
+          %XIOS_INC
+          %XIOS_LIB
+          %CPP                 cpp -Dkey_nosignedzero
+          %FC                  mpif90 -c -cpp
+          %FCFLAGS             -fdefault-real-8 -O1 -fcray-pointer -ffree-line-length-none -fallow-argument-mismatch
+          %FFLAGS              %FCFLAGS
+          %LD                  mpif90
+          %LDFLAGS
+          %FPPFLAGS            -P -traditional
+          %AR                  ar
+          %ARFLAGS             rs
+          %MK                  make
+          %USER_INC            %NCDF_INC
+          %USER_LIB            %NCDF_LIB
+          %CC                  cc
+          %CFLAGS              -O0
+          EOF
+      - name: T0 build official LOCK_EXCHANGE (without XIOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./makenemo -n RESEARCH_LOCK -a LOCK_EXCHANGE -m research_gc -j 4 --del_key 'key_xios' -y 2>&1 | tee build.log
+          test -x tests/RESEARCH_LOCK/EXP00/nemo
+          echo 'Native build PASS'
+
+      - name: Short native FCT2 and FCT4 LOCK_EXCHANGE smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          for case in FCT2_flux_ubs FCT4_flux_ubs; do
+            work="$RUNNER_TEMP/$case"
+            mkdir -p "$work"
+            cp -L tests/RESEARCH_LOCK/EXP00/namelist_ref "$work/namelist_ref"
+            cp "tests/LOCK_EXCHANGE/EXPREF/namelist_${case}_cfg" "$work/namelist_cfg"
+            sed -i -E 's/^([[:space:]]*nn_itend[[:space:]]*=[[:space:]]*)[0-9]+/\120/' "$work/namelist_cfg"
+            grep -E '^[[:space:]]*nn_itend[[:space:]]*=[[:space:]]*20([[:space:]]|$)' "$work/namelist_cfg"
+            (cd "$work"; mpirun -np 1 "$root/tests/RESEARCH_LOCK/EXP00/nemo" > stdout.log 2>&1) || { tail -80 "$work/stdout.log"; test ! -f "$work/ocean.output" || tail -80 "$work/ocean.output"; exit 1; }
+            test -f "$work/time.step"
+            cat "$work/time.step"
+            test "$(tr -d '[:space:]' < "$work/time.step")" = 20
+            if test -f "$work/ocean.output"; then tail -30 "$work/ocean.output"; fi
+            echo "$case completed 20 native timesteps; baseline smoke only, not candidate validation"
+          done
