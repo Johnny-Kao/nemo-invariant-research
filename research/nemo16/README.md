@@ -1,0 +1,3 @@
+# NEMO-16 research test
+
+The reverse W-point mixing-length sweep uses e3t(k+1) for the W(k)-W(k+1) edge, whose thickness is e3t(k) (depth_e3.F90). Both nn_mxl=2 and nn_mxl=3 use that index. The test compiles exact production limiter and coefficient loops from baseline and HEAD with only the loop macros expanded for a single column. The independent oracle uses W-point coordinates and all-pairs minimum envelopes; synthetic uniform, stretched, reverse-stretched, partial-bottom and stratified controls. No real-ocean incidence claim. A separate GC job builds the full model and runs a modified official LOCK_EXCHANGE namelist with TKE enabled; its uniform grid is only an integration smoke test. Research only, no upstream submission.
