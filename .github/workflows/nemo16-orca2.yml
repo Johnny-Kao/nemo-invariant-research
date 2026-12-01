@@ -1,0 +1,91 @@
+name: NEMO-16 real ORCA2 grid
+on:
+  push:
+    branches: ['research/nemo-16-tke-mixing-length']
+    paths: ['.github/workflows/nemo16-orca2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-grid:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download published NOC AGRIF_DEMO parent-domain data
+        run: |
+          set -euo pipefail
+          base=https://noc-msm-o.s3-ext.jc.rl.ac.uk/nemo-cookbook/example_data/AGRIF_DEMO
+          curl --fail --retry 2 --max-time 120 -o domain.nc "$base/domain_cfg.nc"
+          curl --fail --retry 2 --max-time 120 -o gridw.nc "$base/ORCA2_5d_00010101_00010110_grid_W.nc"
+          echo "3e806c2364a3f5858724b2572d8e553dcc1e148e6a74d6d975f67a605328e571  domain.nc" | sha256sum -c
+          echo "71e060fdcec3779da2a3865aff461b9ffa556ded31af019505a59023a01c9a91  gridw.nc" | sha256sum -c
+          python -m pip install --quiet numpy netCDF4
+      - name: Measure geometric exposure and conditional mixing-length effects
+        run: |
+          python - <<'PY'
+          import numpy as np
+          from netCDF4 import Dataset
+          with Dataset("domain.nc") as d:
+              print("DOMAIN VARIABLES", [(n,v.shape) for n,v in d.variables.items()])
+              def arr(name):
+                  return np.asarray(np.ma.filled(d[name][:].astype("float64"),np.nan)).squeeze()
+              h=arr("e3t_0")
+              top=arr("top_level")
+              bot=arr("bottom_level")
+              if h.ndim!=3 or top.shape!=h.shape[1:] or bot.shape!=top.shape:
+                  raise RuntimeError("Unexpected grid dimensions")
+          with Dataset("gridw.nc") as w:
+              print("W OUTPUT VARIABLES", [(n,v.shape,getattr(v,"long_name","")) for n,v in w.variables.items()])
+          nz,ny,nx=h.shape
+          k=np.arange(1,nz+1)[:,None,None]
+          wet=(k>top)&(k<=bot)&(bot>0)
+          # Skip lateral halo cells; retain all ocean interior vertical W points.
+          wet[:,:1,:]=False
+          wet[:,-1:,:]=False
+          wet[:,:,:1]=False
+          wet[:,:,-1:]=False
+          eligible=wet[:-1]&np.isfinite(h[:-1])&np.isfinite(h[1:])&(h[:-1]>0)&(h[1:]>0)
+          # Last array level is outside the sweep. First level is excluded by wet.
+          assert eligible.any()
+          rel=(h[1:]-h[:-1])/np.where(h[:-1]>0,h[:-1],np.nan)
+          def summary(label,mask):
+              n=int(mask.sum())
+              a=rel[mask]
+              print(label,"n",n,"nonuniform",int((np.abs(a)>1e-10).sum()),"larger",int((a>1e-10).sum()),"smaller",int((a< -1e-10).sum()),"abs_rel_percentiles",np.percentile(np.abs(a),[50,95,99,100]).tolist())
+          summary("GEOMETRY_ALL",eligible)
+          bottom=eligible&(k[:-1]==bot)
+          summary("GEOMETRY_BOTTOM",bottom)
+          summary("GEOMETRY_INTERIOR",eligible&~bottom)
+          # Exact recurrence from CASE 3, vectorized over columns.
+          # Model geometry is real; E,N2 and surface boundary below are
+          # controlled sensitivity states, not measured model states.
+          # Outside ocean interior the production raw length is rmxl_min.
+          for energy,n2 in [(1e-10,1e-5),(1e-6,1e-6),(1e-4,1e-6),(1e-4,1e-8)]:
+              floor=0.001
+              raw=np.full(h.shape,floor)
+              raw[wet]=max(floor,np.sqrt(2*energy/n2))
+              raw[0]=0.04
+              up=raw.copy()
+              for i in range(1,nz-1):
+                  up[i]=np.minimum(raw[i],up[i-1]+h[i-1])
+              results=[]
+              for old in (True,False):
+                  down=raw.copy()
+                  for i in range(nz-2,0,-1):
+                      down[i]=np.minimum(raw[i],down[i+1]+h[i+int(old)])
+                  mix=np.minimum(up,down)
+                  diss=np.sqrt(up*down)
+                  results.append((mix,diss))
+              for name,a,b in zip(("mix","diss_length"),results[0],results[1]):
+                  mask=wet&np.isfinite(a)&np.isfinite(b)
+                  changed=mask&(~np.isclose(a,b,rtol=1e-12,atol=1e-12))
+                  diff=np.abs(a[mask]-b[mask])
+                  print("SENSITIVITY",energy,n2,name,"wet",int(mask.sum()),"changed",int(changed.sum()),"max_abs_m",float(diff.max()),"p95_abs_m",float(np.percentile(diff,95)))
+              # Before background floors / Richardson-number scaling:
+              a,b=results[0][0],results[1][0]
+              coeff=0.1*np.sqrt(energy)
+              print("SENSITIVITY_RAW_AVM",energy,n2,"max_abs_m2_s",float(np.nanmax(np.abs(a[wet]-b[wet]))*coeff))
+          PY
