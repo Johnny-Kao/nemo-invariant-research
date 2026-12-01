@@ -88,4 +88,37 @@ jobs:
               a,b=results[0][0],results[1][0]
               coeff=0.1*np.sqrt(energy)
               print("SENSITIVITY_RAW_AVM",energy,n2,"max_abs_m2_s",float(np.nanmax(np.abs(a[wet]-b[wet]))*coeff))
+          # Use published, time-averaged model stratification, with controlled TKE.
+          # The archive does not expose instantaneous en or surface stress.
+          with Dataset("gridw.nc") as w:
+              bn2=np.asarray(np.ma.filled(w["bn2"][:].astype("float64"),np.nan))
+          for t, n2 in enumerate(bn2):
+              valid=wet&np.isfinite(n2)
+              complete=np.all(~wet|np.isfinite(n2),axis=0)
+              valid &= complete[None,:,:]
+              print("MODEL_STRATIFICATION",t,"valid_w",int(valid.sum()),"complete_columns",int((complete&wet.any(axis=0)).sum()))
+              if not valid.any():
+                  raise RuntimeError("No usable model stratification")
+              for energy in (1e-10,1e-8,1e-6,1e-5,1e-4):
+                  raw=np.full(h.shape,0.001)
+                  raw[valid]=np.maximum(0.001,np.sqrt(2*energy/np.maximum(n2[valid],1e-20)))
+                  raw[0]=0.04
+                  up=raw.copy()
+                  for i in range(1,nz-1):
+                      up[i]=np.minimum(raw[i],up[i-1]+h[i-1])
+                  results=[]
+                  for old in (True,False):
+                      down=raw.copy()
+                      for i in range(nz-2,0,-1):
+                          down[i]=np.minimum(raw[i],down[i+1]+h[i+int(old)])
+                      results.append((np.minimum(up,down),np.sqrt(up*down)))
+                  for name,a,b in zip(("mix","diss_length"),results[0],results[1]):
+                      mask=valid&np.isfinite(a)&np.isfinite(b)
+                      changed=mask&(~np.isclose(a,b,rtol=1e-12,atol=1e-12))
+                      diff=np.abs(a[changed]-b[changed])
+                      relerr=diff/np.abs(b[changed])
+                      print("MODEL_N2",t,energy,name,"wet",int(mask.sum()),"changed",int(changed.sum()),"changed_columns",int(changed.any(axis=0).sum()),"max_m",float(diff.max()) if diff.size else 0.0,"changed_p50_p95_m",np.percentile(diff,[50,95]).tolist() if diff.size else [0.,0.],"changed_p50_p95_rel",np.percentile(relerr,[50,95]).tolist() if diff.size else [0.,0.])
+                      if name=="mix":
+                          coeff=0.1*np.sqrt(energy)
+                          print("MODEL_N2_RAW_AVM",t,energy,"max_abs_m2_s",float(diff.max()*coeff) if diff.size else 0.0)
           PY
